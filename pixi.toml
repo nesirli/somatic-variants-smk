@@ -1,0 +1,78 @@
+[workspace]
+name = "somatic-variants-smk"
+version = "0.1.0"
+description = "Somatic tumor-normal and tumor-only SNV/indel, CNV and SV calling with PoN filtering, TMB and MAF reporting, benchmarked on SEQC2 HCC1395."
+channels = ["conda-forge", "bioconda"]
+platforms = ["linux-64", "osx-arm64"]
+
+# ------------------------------------------------------------------------------
+# Default environment: Snakemake orchestration, core HTS utilities & pipeline tools
+# ------------------------------------------------------------------------------
+[dependencies]
+python = ">=3.11,<3.13"
+snakemake = ">=8.14"
+pandas = "*"
+samtools = "*"
+bcftools = "*"
+htslib = "*"
+multiqc = "*"
+graphviz = "*"
+fastp = "*"
+bwa = "*"
+bedtools = "*"
+gatk4 = "*"
+mosdepth = "*"
+cnvkit = "*"
+
+# ------------------------------------------------------------------------------
+# Feature: Manta somatic SV caller & som.py (hap.py); Python 2.7; linux-64 only
+# ------------------------------------------------------------------------------
+[feature.legacy-py2]
+platforms = ["linux-64"]
+
+[feature.legacy-py2.dependencies]
+python = "2.7.*"
+manta = "*"
+"hap.py" = "*"
+
+# ------------------------------------------------------------------------------
+# Feature: Ensembl VEP & vcf2maf
+# ------------------------------------------------------------------------------
+[feature.annotation.dependencies]
+ensembl-vep = "*"
+vcf2maf = "*"
+bcftools = "*"
+
+# ------------------------------------------------------------------------------
+# Feature: Quarto + R reporting (maftools oncoplots, TMB)
+# ------------------------------------------------------------------------------
+[feature.report]
+platforms = ["linux-64"]
+
+[feature.report.dependencies]
+quarto = "*"
+r-base = ">=4.3"
+r-knitr = "*"
+r-rmarkdown = "*"
+r-ggplot2 = "*"
+r-dplyr = "*"
+bioconductor-maftools = ">=2.20"
+
+# ------------------------------------------------------------------------------
+# Environment definitions
+# ------------------------------------------------------------------------------
+[environments]
+default = { solve-group = "default" }
+legacy-py2 = { features = ["legacy-py2"], no-default-feature = true }
+annotation = { features = ["annotation"], no-default-feature = true }
+report = { features = ["report"], no-default-feature = true }
+
+# ------------------------------------------------------------------------------
+# Task shortcuts
+# ------------------------------------------------------------------------------
+[tasks]
+dry-run = "snakemake --configfile config/config_test.yaml --cores 8 -n"
+test = "snakemake --configfile config/config_test.yaml --cores 8 --printshellcmds"
+run-full = "snakemake --configfile config/config.yaml --cores 16 --printshellcmds"
+dag = "snakemake --configfile config/config_test.yaml --dag | dot -Tpng > docs/pipeline_dag.png"
+lint = "snakemake --lint"
