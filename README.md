@@ -1,121 +1,123 @@
-# Somatic Variant Calling, Tumor Mutational Burden & SEQC2 Benchmarking Pipeline
+# Somatic Variant Calling Pipeline
 
-*Tumor–normal and tumor-only somatic workflow detecting SNVs/Indels (`GATK4 Mutect2`), copy-number alterations (`CNVkit`) and structural variants (`Manta`), with panel-of-normals artifact filtering, `Ensembl VEP` + `vcf2maf` annotation, TMB and a `maftools` Molecular Tumor Board report.*
-
----
-
-## Overview
-
-Somatic calling differs from germline calling: tumors are impure, subclonal and aneuploid, so variants appear at low and variable allele fractions, and artifacts (FFPE damage, OxoG, mapping errors) must be filtered aggressively. This repository builds a lockfile-reproducible **Snakemake + Pixi** somatic workflow around the **SEQC2 HCC1395 / HCC1395BL** tumor–normal cell-line pair:
-
-1. **Unified Upstream Processing:** Read QC (`fastp`), alignment to `GRCh38` (`BWA-MEM`), duplicate marking (`GATK MarkDuplicates`), base quality score recalibration (`BQSR`) and coverage QC (`mosdepth`, `MultiQC`).
-2. **Somatic Variant Calling (two modes):**
-   * **Matched tumor–normal:** `Mutect2` with tumor + normal BAMs.
-   * **Tumor-only:** `Mutect2` with a **panel of normals (PoN)** and `gnomAD` germline resource.
-   * **Filtering:** `GetPileupSummaries` → `CalculateContamination`, `LearnReadOrientationModel` (FFPE/OxoG), `FilterMutectCalls`.
-   * **CNAs:** `CNVkit` (tumor vs. normal reference) with purity-adjusted calls.
-   * **SVs:** `Manta` somatic mode.
-3. **Annotation & Biomarkers:** `Ensembl VEP` → `vcf2maf`; TMB (non-synonymous mutations / callable Mb); `maftools` oncoplot, lollipops and Ti/Tv.
-4. **Analytical Validation:** Benchmarked against the SEQC2 HCC1395 somatic reference call set using `som.py` (from `hap.py`).
-
----
-
-## Pipeline Architecture
+Tumor–normal (and tumor-only) somatic WGS pipeline built with Snakemake and Pixi. It calls SNVs/indels, copy-number alterations and SVs, filters artifacts, annotates the calls, computes TMB, and benchmarks against the SEQC2 HCC1395 truth set.
 
 ```text
-FASTQ (HCC1395 tumor + HCC1395BL normal)
-  │
-  ▼
-[fastp] ──► [BWA-MEM + sort] ──► [MarkDuplicates] ──► [BQSR] ──► [mosdepth + MultiQC]
-                                                         │
-                          ┌──────────────────────────────┼──────────────────────────┐
-                          ▼                              ▼                          ▼
-                    (SNV/Indel)                        (CNA)                       (SV)
-      Mutect2 (T/N or T-only + PoN)               CNVkit T vs N             Manta somatic
-      Contamination + OrientationModel                   │                          │
-            FilterMutectCalls                            │                          │
-                          │                              └────────────┬─────────────┘
-                          ▼                                           ▼
-                  [VEP ─► vcf2maf]                          [CNA/SV summary tables]
-                          │                                           │
-                          └──────────────────┬────────────────────────┘
-                                             ▼
-                          [TMB + maftools + Quarto Tumor Board Report]
+Tumor + normal FASTQ ─► fastp | bwa-mem2 | samtools markdup  (one stream per sample) ─► mosdepth + MultiQC
+                                         │
+                  ┌──────────────────────┼─────────────────────────────┬────────────────────┐
+                  ▼                                                    ▼                    ▼
+   BQSR + Mutect2 (T/N or T + PoN) in 20 Mb chunks              CNVkit (T vs N)      Manta somatic
+   contamination + read-orientation model ─► FilterMutectCalls        └─────────┬──────────┘
+                  │                                                             ▼
+                  ▼                                                      CNA / SV tables
+          Ensembl VEP ─► vcf2maf ─► TMB                                         │
+                  └──────────────────────────────┬──────────────────────────────┘
+                                                 ▼
+             Prioritisation ─► R plots (maftools, ggplot2) + IGV snapshots ─► HTML report
+                          som.py (SEQC2 benchmark)
 ```
 
----
-
-## Analytical Validation (SEQC2 HCC1395)
-
-*Benchmark metrics will be populated upon completion of Phase 3 validation.*
-
-| Mode | Variant Class | Truth Set | Precision | Recall | F1-Score | Tool |
-| :--- | :--- | :--- | :---: | :---: | :---: | :--- |
-| **Tumor–Normal** | SNV | SEQC2 HCC1395 v1.2 | *TBD* | *TBD* | *TBD* | `som.py` |
-| **Tumor–Normal** | Indel | SEQC2 HCC1395 v1.2 | *TBD* | *TBD* | *TBD* | `som.py` |
-| **Tumor-Only** | SNV | SEQC2 HCC1395 v1.2 | *TBD* | *TBD* | *TBD* | `som.py` |
-| **Tumor-Only** | Indel | SEQC2 HCC1395 v1.2 | *TBD* | *TBD* | *TBD* | `som.py` |
-
----
-
-## Project Roadmap & TODOs
-
-### Phase 0: Pixi Environment & Task Setup
-- [x] Initialize `pixi.toml` with `conda-forge` and `bioconda` channels and commit `pixi.lock`.
-- [x] Isolated feature environments: `default` (Snakemake, BWA, GATK4, CNVkit), `legacy-py2` (`manta`, `hap.py`/`som.py`), `annotation` (`ensembl-vep`, `vcf2maf`), `report` (Quarto, R, `maftools`). Check `pixi.toml` for environments that are linux-64 only.
-- [ ] Call tools from non-default environments inside rules with `pixi run -e <env> <tool>`.
-
-### Phase 1: Dataset & Reference Setup
-- [ ] Download `GRCh38` (GATK resource bundle) and build `bwa`, `faidx` and sequence dictionary indices.
-- [ ] Download GATK somatic resources: `af-only-gnomad.hg38.vcf.gz`, `small_exac_common_3.hg38.vcf.gz` (contamination), and the public `1000g_pon.hg38.vcf.gz` PoN.
-- [ ] Acquire **SEQC2 HCC1395 / HCC1395BL** WGS or WES FASTQs (NCBI SRA, SEQC2 project).
-  - [ ] *Test profile:* downsample to a few chromosomes (e.g. `chr17` + `chr20`) for local runs.
-- [ ] Download the SEQC2 somatic truth VCFs and high-confidence BED (NCBI FTP `seqc/Somatic_Mutation_WG`).
-
-### Phase 2: Core Snakemake Pipeline
-- [ ] Repository structure (`workflow/Snakefile`, `workflow/rules/`, `workflow/scripts/`, `config/`) with a `samples.tsv` of tumor/normal pairs.
-- [ ] **`align_qc.smk`:** `fastp` → `bwa mem` (with `@RG`) → `samtools sort` → `MarkDuplicates` → `BaseRecalibrator` / `ApplyBQSR` → `mosdepth` → `MultiQC`.
-- [ ] **`mutect2.smk`:** matched T/N and tumor-only (`--panel-of-normals`, `--germline-resource`) modes; `--f1r2-tar-gz` → `LearnReadOrientationModel`; `GetPileupSummaries` → `CalculateContamination`; `FilterMutectCalls`; keep `PASS`.
-- [ ] **`cnv.smk`:** `cnvkit.py batch` tumor vs. normal; `call` with purity; export segments and gene-level calls.
-- [ ] **`sv.smk`:** `configManta.py --tumorBam --normalBam`; keep `PASS` somatic SVs.
-- [ ] **`annotate.smk`:** `VEP` (offline cache) → `vcf2maf.pl`; merge per-sample MAFs.
-
-### Phase 3: Biomarkers, Reporting & Validation
-- [ ] **TMB script (`workflow/scripts/tmb.py`):** count non-synonymous coding PASS variants / callable Mb from `mosdepth` callable regions.
-- [ ] **`benchmark.smk`:** `som.py` vs. SEQC2 truth inside high-confidence regions for both modes; fill the validation table above.
-- [ ] **Quarto report:** QC summary, `maftools` oncoplot/lollipops, CNA genome plot, SV table, TMB, and a tier-style variant table.
-
----
-
-## Repository Structure
-
-```text
-somatic-variants-smk/
-├── pixi.toml / pixi.lock
-├── config/
-│   ├── config.yaml / config_test.yaml
-│   └── samples.tsv                 # tumor/normal pairs
-├── workflow/
-│   ├── Snakefile
-│   ├── rules/                      # align_qc, mutect2, cnv, sv, annotate, benchmark, report
-│   └── scripts/                    # tmb.py, report.qmd
-├── resources/                      # PoN, gnomAD AF-only, interval lists (not committed)
-└── README.md
-```
-
----
-
-## Quick Start (Target Interface)
+## Quick start
 
 ```bash
 git clone https://github.com/nesirli/somatic-variants-smk.git
 cd somatic-variants-smk
 pixi install --all
-pixi run dry-run
-pixi run test
+
+pixi run resources   # reference, PoN, gnomAD, VEP cache, SEQC2 truth set, SEQC2 + HG008 FASTQs
+pixi run seqc2       # HCC1395 tumor–normal with benchmarking
+pixi run patient     # GIAB HG008 tumor–normal with report
 ```
 
----
+On a SLURM cluster, submit it as one job: `sbatch run_pipeline.slurm all` (or `seqc2`, `patient`, `ci`). Set the partition and account at the top of the script first.
+
+To run everything in one go on any machine, use `./run_all.sh`: it downloads all inputs, then runs SEQC2 and patient back to back.
+
+The downloads are about TBD GB in total. Manta and som.py only install on linux-64.
+
+## Profiles
+
+| Profile | Data | Runs |
+| :-- | :-- | :-- |
+| `ci` | Tiny HCC1395 / HCC1395BL FASTQs in `data/ci`, chr20 windows only | QC, alignment, Mutect2 + filtering |
+| `seqc2` | SEQC2 HCC1395 / HCC1395BL WGS (SRA `SRP162370`), ~TBDx | Everything, including som.py |
+| `patient` | GIAB HG008 tumor (HG008-T) and normal (HG008-N-D), ~TBDx | Everything except benchmarking |
+
+Each profile loads `config/config.yaml` and then its own override, `config/<profile>.yaml`. The `steps:` block in the config switches parts of the pipeline on and off. A samplesheet row with no normal runs in tumor-only mode against the panel of normals.
+
+## Commands
+
+```bash
+pixi run ci          # chr20 smoke test (what GitHub Actions runs)
+pixi run dry         # dry run of the ci profile
+pixi run lint        # snakemake --lint
+pixi run dag         # redraw docs/pipeline_dag.png
+```
+
+Targets for a single stage: `resources`, `cnv_sv`, `prioritise`, `benchmark`, `report`. For example:
+
+```bash
+pixi run snakemake --profile profiles/seqc2 --cores all benchmark
+```
+
+## Layout
+
+```text
+Snakefile            rule all + target rules
+rules/               one .smk per stage; shared helpers in common.smk
+scripts/             TMB, prioritisation, IGV batch, report and R plotting scripts
+config/              base config, profile overrides, samplesheets
+profiles/            ci, seqc2, patient
+run_all.sh           downloads, then seqc2 and patient back to back
+run_pipeline.slurm   the same as one SLURM job
+docs/                DAG, example reports, benchmark summaries
+data/ci/             tiny test FASTQs (tracked)
+```
+
+## Benchmark (SEQC2 HCC1395, v1.2)
+
+| Mode | Class | Precision | Recall | F1 |
+| :-- | :-- | :-: | :-: | :-: |
+| Tumor–normal | SNV | TBD | TBD | TBD |
+| Tumor–normal | Indel | TBD | TBD | TBD |
+| Tumor-only | SNV | TBD | TBD | TBD |
+| Tumor-only | Indel | TBD | TBD | TBD |
+
+## Runtime and resources
+
+| | SEQC2 HCC1395 | Patient HG008 |
+| :-- | :-: | :-: |
+| FASTQ to final report | TBD | TBD |
+| of which alignment + markdup | TBD | TBD |
+
+## Example output
+
+TBD
+
+HG008 is a broadly consented GIAB donor whose data is public, but individual findings are not published here out of respect for the participant.
+
+## Requirements for HPC
+
+- linux-64 node with [Pixi](https://pixi.sh); every tool comes from `pixi.lock`, no modules or containers needed.
+- TBD cores and RAM; threads and memory scale to the allocation.
+- TBD GB scratch disk.
+- Internet for `pixi run resources`. If compute nodes are offline, run it on a login or transfer node first.
+
+## Tools and versions
+
+| Step | Tool |
+| :-- | :-- |
+| Workflow | Snakemake, Pixi |
+| QC | fastp, mosdepth, MultiQC |
+| Alignment | bwa-mem2, samtools |
+| SNV/indel | GATK Mutect2, FilterMutectCalls, bcftools |
+| CNA / SV | CNVkit, Manta |
+| Annotation | Ensembl VEP, vcf2maf |
+| Benchmark | som.py (hap.py) |
+| Plots | R, maftools, ggplot2 |
+| Visualisation | IGV |
 
 ## Disclaimer
-Built for bioinformatics learning, portfolio demonstration and research benchmarking with public SEQC2 reference data. Not validated for clinical diagnostic use.
+
+For research and portfolio use only. Not validated for clinical diagnostics.
